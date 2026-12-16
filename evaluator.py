@@ -1,15 +1,19 @@
+import base64
+import hashlib
 import importlib.metadata
 import json
 import math
 import os
+import zlib
 from dataclasses import dataclass, field
-from typing import Dict, Any
+from typing import Dict, Any, Optional, Union
 import subprocess
 import sys
 from datetime import datetime
 from packaging import version
 import gc
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from tqdm import tqdm
@@ -37,9 +41,12 @@ class EvaluationConfig:
     enable_chunking: bool = True  # whether to enable chunking
     chunk_size: int = 4000  # input tokens will be split into chunks of this size
     batch_size: int = 1  # batch size for inference, batch size > 1 is buggy and not supported yet
-    track_byte_wise_data: bool = False  # whether to track byte-wise data
-    track_single_sample_byte_wise_data: bool = False  # whether to track byte-wise data for each individual sample (also tracks top5 predictions)
-    track_single_sample_compression_rate: bool = False  # whether to record one compression rate for each sample
+    track_byte_wise_data: bool = False  # whether to track legacy position-averaged byte-wise data
+    track_single_sample_byte_wise_data: bool = False  # whether to track legacy verbose per-sample byte losses + top5 predictions
+    track_single_sample_compression_rate: bool = True  # whether to record one compression rate for each sample
+    track_compact_byte_bpb: bool = True  # whether to store compact per-sample per-byte bpb (float16+zlib+base64 + byte_offsets) in the log JSON
+    compact_byte_bpb_dtype: str = "float16"  # "float16" (~35MB/15 cats, 1e-6 pp err) or "float32" (~55MB/15 cats)
+    style_control_mask: Optional[Union[str, Dict[str, str]]] = None  # optional path to mask .npy/.npz or {category_or_dataset: mask_path}
 
     def __post_init__(self):
 
@@ -50,6 +57,9 @@ class EvaluationConfig:
         if self.track_single_sample_byte_wise_data:
             assert not self.enable_chunking, "Chunking must be disabled to track single sample byte-wise data"
             assert self.track_byte_wise_data, "track_byte_wise_data must be enabled to track single sample byte-wise data"
+        if self.style_control_mask is not None:
+            assert self.track_compact_byte_bpb, "track_compact_byte_bpb must be enabled when style_control_mask is set"
+        assert self.compact_byte_bpb_dtype in ["float16", "float32"], "compact_byte_bpb_dtype must be 'float16' or 'float32'"
 
         assert self.bos_mode in [
             "add_default_bos",
@@ -380,6 +390,250 @@ class Evaluator:
 
         return records
 
+    @staticmethod
+    def encode_compact_byte_bpb(byte_bpb: np.ndarray, dtype: str = "float16") -> str:
+        """Encode 1D byte_bpb array as base64(zlib(float16/float32 bytes)) for single-JSON storage."""
+        np_dtype = np.float16 if dtype == "float16" else np.float32
+        raw = np.ascontiguousarray(byte_bpb, dtype=np_dtype).tobytes()
+        return base64.b64encode(zlib.compress(raw, level=6)).decode("ascii")
+
+    @staticmethod
+    def decode_compact_byte_bpb(b64_str: str, dtype: str = "float16") -> np.ndarray:
+        """Decode base64(zlib(float16/float32 bytes)) back into a 1D numpy float32 array."""
+        np_dtype = np.float16 if dtype == "float16" else np.float32
+        raw = zlib.decompress(base64.b64decode(b64_str.encode("ascii")))
+        return np.frombuffer(raw, dtype=np_dtype).astype(np.float32)
+
+    @classmethod
+    def load_log_byte_bpb(cls, json_path: str):
+        """Load (byte_bpb, offsets, log_dict) from a single-file evaluator JSON log."""
+        with open(json_path, "r", encoding="utf-8") as fh:
+            log = json.load(fh)
+        dtype = log.get("byte_bpb_dtype", "float16")
+        key = "byte_bpb_f16_zlib_b64" if "byte_bpb_f16_zlib_b64" in log else "byte_bpb_zlib_b64"
+        byte_bpb = cls.decode_compact_byte_bpb(log[key], dtype=dtype)
+        offsets = np.asarray(log["byte_offsets"], dtype=np.int64)
+        return byte_bpb, offsets, log
+
+    @staticmethod
+    def _compute_texts_sha256(texts) -> str:
+        h = hashlib.sha256()
+        for t in texts:
+            h.update(t.encode("utf-8"))
+        return h.hexdigest()
+
+    @staticmethod
+    def _smear_token_bpb_by_lengths(tok_bpb: np.ndarray, lengths: list, expected_len: int) -> np.ndarray:
+        """Smear per-token bits onto UTF-8 bytes given per-token byte counts, handling 0-byte tokens."""
+        out = np.zeros(expected_len, dtype=np.float32)
+        cursor = 0
+        pending = 0.0
+        for val, n_b in zip(tok_bpb, lengths):
+            v = float(val) + pending
+            pending = 0.0
+            if n_b <= 0:
+                pending = v
+                continue
+            out[cursor : cursor + n_b] = v / n_b
+            cursor += n_b
+        if pending != 0.0 and cursor > 0:
+            out[cursor - 1] += pending
+        if cursor != expected_len:
+            raise ValueError(f"Byte smearing cursor mismatch: {cursor} vs {expected_len}")
+        return out
+
+    @classmethod
+    def _align_token_losses_to_bytes(
+        cls,
+        sample: str,
+        token_losses_nats: np.ndarray,
+        tokenizer=None,
+        token2bytes_convert_func=None,
+        token_ids=None,
+        is_rwkv: bool = False,
+    ):
+        """Map per-token NLL (nats) onto exact UTF-8 bytes (bits/byte) with 3-tier fallback.
+
+        Tier 1: Exact token->bytes mapping (RWKV decodeBytes or TokenizerBytesConverter).
+        Tier 2: Fast tokenizer return_offsets_mapping=True (handles NFKC / dummy prefix / <unk>).
+        Tier 3: Proportional smear fallback (always conserves total bits).
+        """
+        raw_bytes = sample.encode("utf-8")
+        expected_len = len(raw_bytes)
+        tok_bpb = np.asarray(token_losses_nats, dtype=np.float64) / math.log(2.0)
+
+        # Tier 1a: RWKV native byte tokenizer
+        if is_rwkv and token_ids is not None and hasattr(tokenizer, "decodeBytes"):
+            try:
+                tok_bytes = [tokenizer.decodeBytes([t]) for t in token_ids]
+                lengths = [len(b) for b in tok_bytes]
+                if len(lengths) == len(tok_bpb) and b"".join(tok_bytes) == raw_bytes:
+                    return cls._smear_token_bpb_by_lengths(tok_bpb, lengths, expected_len), "exact_rwkv_bytes"
+            except Exception:
+                pass
+
+        # Tier 1b: HuggingFace TokenizerBytesConverter
+        if token2bytes_convert_func is not None:
+            try:
+                per_token_bytes = token2bytes_convert_func(sample)
+                lengths = [len(b) for b in per_token_bytes]
+                if len(lengths) == len(tok_bpb) and b"".join(bytes(b) for b in per_token_bytes) == raw_bytes:
+                    return cls._smear_token_bpb_by_lengths(tok_bpb, lengths, expected_len), "exact_converter_bytes"
+            except Exception:
+                pass
+
+        # Tier 2: Fast tokenizer character offset mapping -> UTF-8 byte spans
+        if tokenizer is not None and not is_rwkv:
+            try:
+                enc = tokenizer(sample, add_special_tokens=False, return_offsets_mapping=True)
+                offsets_map = enc.get("offset_mapping")
+                if offsets_map is not None and len(offsets_map) == len(tok_bpb):
+                    char_to_byte = [0] * (len(sample) + 1)
+                    b_pos = 0
+                    for ci, ch in enumerate(sample):
+                        b_pos += len(ch.encode("utf-8"))
+                        char_to_byte[ci + 1] = b_pos
+
+                    out = np.zeros(expected_len, dtype=np.float64)
+                    pending = 0.0
+                    last_end = 0
+                    for val, (cs, ce) in zip(tok_bpb, offsets_map):
+                        v = float(val) + pending
+                        pending = 0.0
+                        bs = char_to_byte[max(0, min(cs, len(sample)))]
+                        be = char_to_byte[max(0, min(ce, len(sample)))]
+                        if be <= bs:
+                            pending = v
+                            continue
+                        out[bs:be] += v / (be - bs)
+                        last_end = be
+                    if pending != 0.0 and expected_len > 0:
+                        target_pos = max(0, min(last_end - 1, expected_len - 1))
+                        out[target_pos] += pending
+                    return out.astype(np.float32), "offsets_mapping"
+            except Exception:
+                pass
+
+        # Tier 3: Proportional smear fallback (strictly conserves total bits)
+        T = len(tok_bpb)
+        out = np.zeros(expected_len, dtype=np.float64)
+        pending = 0.0
+        for k, val in enumerate(tok_bpb):
+            v = float(val) + pending
+            pending = 0.0
+            bs = (k * expected_len) // T
+            be = ((k + 1) * expected_len) // T
+            if be <= bs:
+                pending = v
+                continue
+            out[bs:be] += v / (be - bs)
+        if pending != 0.0 and expected_len > 0:
+            out[-1] += pending
+        return out.astype(np.float32), "proportional_fallback"
+
+    @staticmethod
+    def _resolve_style_control_mask(
+        style_control_mask,
+        data_name: str,
+        expected_bytes: int,
+        category: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
+    ) -> Optional[np.ndarray]:
+        """Resolve an optional Style Control mask array matching expected_bytes and optional bytes_sha256."""
+        if style_control_mask is None:
+            return None
+        mask_path = None
+        if isinstance(style_control_mask, dict):
+            base_name = os.path.basename(data_name)
+            stem_name = os.path.splitext(base_name)[0]
+            candidates = [data_name]
+            if category is not None:
+                candidates.append(category)
+            candidates.extend([base_name, stem_name])
+            for key in candidates:
+                if key in style_control_mask:
+                    mask_path = style_control_mask[key]
+                    break
+            if mask_path is None:
+                raise KeyError(
+                    f"No exact Style Control mask entry found for data_name='{data_name}', category='{category}'. "
+                    f"Checked keys: {list(dict.fromkeys(candidates))}; available keys: {list(style_control_mask.keys())}"
+                )
+        elif isinstance(style_control_mask, str):
+            mask_path = style_control_mask
+        else:
+            raise TypeError(f"style_control_mask must be str, dict, or None; got {type(style_control_mask).__name__}")
+
+        mask_sha256 = None
+        if mask_path.endswith(".npy"):
+            arr = np.load(mask_path, mmap_mode="r")
+        elif mask_path.endswith(".npz"):
+            with np.load(mask_path) as zf:
+                arr = zf["mask"] if "mask" in zf.files else zf[zf.files[0]]
+                if "bytes_sha256" in zf.files:
+                    mask_sha256 = str(zf["bytes_sha256"].item() if np.ndim(zf["bytes_sha256"]) == 0 else zf["bytes_sha256"])
+        else:
+            raise ValueError(f"Unsupported style_control_mask format: {mask_path}")
+
+        # Check optional companion `<mask_stem>_meta.json` for bytes_sha256 alignment verification
+        if mask_sha256 is None:
+            meta_candidate = os.path.splitext(mask_path)[0] + "_meta.json"
+            if os.path.isfile(meta_candidate):
+                with open(meta_candidate, "r", encoding="utf-8") as mf:
+                    mask_meta = json.load(mf)
+                per_cat_hashes = mask_meta.get("per_cat_bytes_sha256")
+                if category is not None and isinstance(per_cat_hashes, dict) and category in per_cat_hashes:
+                    if mask_meta.get("n_bytes") != expected_bytes or mask_meta.get("bytes_sha256") is None:
+                        mask_sha256 = per_cat_hashes[category]
+                    else:
+                        mask_sha256 = mask_meta["bytes_sha256"]
+                elif "bytes_sha256" in mask_meta:
+                    mask_sha256 = mask_meta["bytes_sha256"]
+
+        if arr.shape != (expected_bytes,):
+            raise ValueError(
+                f"Style Control mask shape {arr.shape} != expected 1D shape ({expected_bytes},) for dataset '{data_name}'. "
+                "Ensure the mask is a 1D array matching this exact dataset split/category."
+            )
+        if expected_sha256 is not None and mask_sha256 is not None and mask_sha256 != expected_sha256:
+            raise ValueError(
+                f"Style Control mask bytes_sha256 mismatch for dataset '{data_name}': "
+                f"mask has {mask_sha256[:16]}..., dataset has {expected_sha256[:16]}.... "
+                "Sample order or text content does not match the mask."
+            )
+        w64 = np.asarray(arr, dtype=np.float64)
+        if not np.isfinite(w64).all():
+            raise ValueError(f"Style Control mask '{mask_path}' contains non-finite (NaN/Inf) values.")
+        if (w64 < 0.0).any():
+            raise ValueError(f"Style Control mask '{mask_path}' contains negative weights.")
+        if float(w64.sum()) <= 0.0:
+            raise ValueError(f"Style Control mask '{mask_path}' has non-positive total weight.")
+        return w64
+
+    @staticmethod
+    def _score_with_style_control_mask(byte_bpb: np.ndarray, offsets: np.ndarray, mask: np.ndarray) -> dict:
+        """Compute weighted Style Control compression rate (%) overall and per sample."""
+        bpb64 = np.asarray(byte_bpb, dtype=np.float64)
+        w64 = np.asarray(mask, dtype=np.float64)
+        if bpb64.ndim != 1 or w64.shape != bpb64.shape:
+            raise ValueError(f"Mask shape {w64.shape} must match 1D byte_bpb shape {bpb64.shape}.")
+        if not np.isfinite(w64).all() or (w64 < 0.0).any() or float(w64.sum()) <= 0.0:
+            raise ValueError("Style Control mask must be finite, non-negative, and have positive total weight.")
+        idx = offsets[:-1]
+        doc_w = np.add.reduceat(w64, idx)
+        doc_bits = np.add.reduceat(w64 * bpb64, idx)
+        total_w = float(doc_w.sum())
+        weighted_bpb = float(doc_bits.sum() / total_w)
+        per_sample_rates = [
+            float(bits / w * 12.5) if w > 0.0 else None
+            for bits, w in zip(doc_bits.tolist(), doc_w.tolist())
+        ]
+        return {
+            "style_control_bpb": weighted_bpb,
+            "style_control_compression_rate": weighted_bpb * 12.5,
+            "style_control_single_sample_compression_rates": per_sample_rates,
+        }
+
     def eval_rwkv(
         self,
         model,
@@ -390,6 +644,8 @@ class Evaluator:
         track_byte_wise_data,
         track_single_sample_byte_wise_data=False,
         track_single_sample_compression_rate=False,
+        track_compact_byte_bpb=False,
+        compact_byte_bpb_dtype="float16",
     ):
         rwkv_test_data = []
         rwkv_token_length_list = []
@@ -405,6 +661,13 @@ class Evaluator:
             single_sample_texts = []
             single_sample_byte_wise_losses = []
             single_sample_top5_predictions = []
+
+        if track_compact_byte_bpb:
+            compact_offsets = np.zeros(len(texts) + 1, dtype=np.int64)
+            for i, text in enumerate(texts):
+                compact_offsets[i + 1] = compact_offsets[i] + len(text.encode("utf-8"))
+            compact_byte_bpb = np.empty(int(compact_offsets[-1]), dtype=np.float32)
+            alignment_modes: Dict[str, int] = {}
 
         for idx, sample in tqdm(enumerate(texts), total=len(texts)):
 
@@ -426,6 +689,7 @@ class Evaluator:
                 chunking_warning_shown = True
 
             neg_log_prob_temp = 0
+            sample_chunk_losses = [] if track_compact_byte_bpb else None
             for begin in range(0, input_length, chunk_size):
 
                 input_chunk = [0] + input_seq[begin : begin + chunk_size]
@@ -450,7 +714,21 @@ class Evaluator:
 
                 loss = self.calculate_log_sum(logit, torch.tensor(input_chunk).cuda())
 
-                neg_log_prob_temp += loss.sum().item()
+                neg_log_prob_temp += loss.float().sum().item()
+                if track_compact_byte_bpb:
+                    sample_chunk_losses.append(loss.detach().float().cpu().numpy())
+
+            if track_compact_byte_bpb:
+                full_tok_losses = np.concatenate(sample_chunk_losses)
+                doc_bpb, align_mode = self._align_token_losses_to_bytes(
+                    sample=sample,
+                    token_losses_nats=full_tok_losses,
+                    tokenizer=tokenizer,
+                    token_ids=input_seq,
+                    is_rwkv=True,
+                )
+                compact_byte_bpb[int(compact_offsets[idx]) : int(compact_offsets[idx + 1])] = doc_bpb
+                alignment_modes[align_mode] = alignment_modes.get(align_mode, 0) + 1
 
             rwkv_token_length_list.append(input_length)
             rwkv_test_data.append(neg_log_prob_temp)
@@ -509,6 +787,15 @@ class Evaluator:
         if track_single_sample_compression_rate:
             data_dict["single_sample_compression_rates"] = self._build_single_sample_compression_rates(texts, rwkv_test_data)
 
+        if track_compact_byte_bpb:
+            data_dict["byte_bpb_dtype"] = compact_byte_bpb_dtype
+            data_dict["byte_alignment_modes"] = alignment_modes
+            data_dict["bytes_sha256"] = self._compute_texts_sha256(texts)
+            data_dict["byte_offsets"] = compact_offsets.tolist()
+            data_dict["byte_bpb_f16_zlib_b64"] = self.encode_compact_byte_bpb(compact_byte_bpb, dtype=compact_byte_bpb_dtype)
+            data_dict["_compact_byte_bpb_array"] = compact_byte_bpb
+            data_dict["_compact_offsets_array"] = compact_offsets
+
         return data_dict
 
     @torch.no_grad()
@@ -523,6 +810,8 @@ class Evaluator:
         token2bytes_convert_func,
         track_single_sample_byte_wise_data=False,
         track_single_sample_compression_rate=False,
+        track_compact_byte_bpb=False,
+        compact_byte_bpb_dtype="float16",
     ):
         data = []
         token_length_list = []
@@ -547,6 +836,13 @@ class Evaluator:
             single_sample_byte_wise_losses = []
             single_sample_top5_predictions = []
 
+        if track_compact_byte_bpb:
+            compact_offsets = np.zeros(len(texts) + 1, dtype=np.int64)
+            for i, text in enumerate(texts):
+                compact_offsets[i + 1] = compact_offsets[i] + len(text.encode("utf-8"))
+            compact_byte_bpb = np.empty(int(compact_offsets[-1]), dtype=np.float32)
+            alignment_modes: Dict[str, int] = {}
+
         for idx, sample in tqdm(enumerate(texts), total=len(texts), desc="Evaluating"):
 
             inputs = tokenizer(sample, return_tensors="pt", add_special_tokens=False)
@@ -562,16 +858,34 @@ class Evaluator:
                 chunking_warning_shown = True
 
             neg_log_prob_temp = 0
+            sample_chunk_losses = [] if track_compact_byte_bpb else None
             for begin in range(0, seq_length, chunk_size):
-                input_chunk = inputs["input_ids"][:, begin : begin + chunk_size]
+                input_chunk = inputs["input_ids"][:, begin : begin + chunk_size].clone()
                 if bos_mode in ["add_default_bos", "add_default_eos", "add_newline_token"]:
                     input_chunk = torch.cat([bos_tensor, input_chunk], dim=-1)
                 if bos_mode in ["replace_with_bos", "replace_with_eos", "replace_with_newline_token"]:
                     input_chunk[0, 0] = bos_token
                 logit = model.forward(input_ids=input_chunk).logits[0, :, :]
                 loss = self.calculate_log_sum(logit, input_chunk.squeeze(0))
-                loss_sum = loss.sum().item()
+                loss_sum = loss.float().sum().item()
                 neg_log_prob_temp += loss_sum
+                if track_compact_byte_bpb:
+                    loss_np = loss.detach().float().cpu().numpy()
+                    if bos_mode in ["replace_with_bos", "replace_with_eos", "replace_with_newline_token"]:
+                        loss_np = np.concatenate([np.zeros(1, dtype=np.float32), loss_np])
+                    sample_chunk_losses.append(loss_np)
+
+            if track_compact_byte_bpb:
+                full_tok_losses = np.concatenate(sample_chunk_losses)
+                doc_bpb, align_mode = self._align_token_losses_to_bytes(
+                    sample=sample,
+                    token_losses_nats=full_tok_losses,
+                    tokenizer=tokenizer,
+                    token2bytes_convert_func=token2bytes_convert_func,
+                    is_rwkv=False,
+                )
+                compact_byte_bpb[int(compact_offsets[idx]) : int(compact_offsets[idx + 1])] = doc_bpb
+                alignment_modes[align_mode] = alignment_modes.get(align_mode, 0) + 1
 
             byte_index = 0
             if track_byte_wise_data:  # track byte-wise data is not compatible with chunking, so here we will get the whole sequence's loss
@@ -665,6 +979,15 @@ class Evaluator:
         if track_single_sample_compression_rate:
             data_dict["single_sample_compression_rates"] = self._build_single_sample_compression_rates(texts, data)
 
+        if track_compact_byte_bpb:
+            data_dict["byte_bpb_dtype"] = compact_byte_bpb_dtype
+            data_dict["byte_alignment_modes"] = alignment_modes
+            data_dict["bytes_sha256"] = self._compute_texts_sha256(texts)
+            data_dict["byte_offsets"] = compact_offsets.tolist()
+            data_dict["byte_bpb_f16_zlib_b64"] = self.encode_compact_byte_bpb(compact_byte_bpb, dtype=compact_byte_bpb_dtype)
+            data_dict["_compact_byte_bpb_array"] = compact_byte_bpb
+            data_dict["_compact_offsets_array"] = compact_offsets
+
         return data_dict
 
     def make_log(self, data_dict, folder_path):
@@ -695,10 +1018,12 @@ class Evaluator:
         if dataset_name_or_path.endswith(".jsonl"):
             with open(dataset_name_or_path, "r", encoding="utf-8") as file:
                 data = [line for line in file]
-            return [{"name": dataset_name_or_path, "texts": [json.loads(line)["content"] for line in data]}]
+            stem = os.path.splitext(os.path.basename(dataset_name_or_path))[0]
+            return [{"name": dataset_name_or_path, "category": stem, "texts": [json.loads(line)["content"] for line in data]}]
         elif dataset_name_or_path.endswith(".json"):
             with open(dataset_name_or_path, "r", encoding="utf-8") as file:
-                return [{"name": dataset_name_or_path, "texts": json.load(file)}]
+                stem = os.path.splitext(os.path.basename(dataset_name_or_path))[0]
+                return [{"name": dataset_name_or_path, "category": stem, "texts": json.load(file)}]
         else:
             from datasets import load_dataset
             from datasets.exceptions import DatasetNotFoundError
@@ -709,10 +1034,13 @@ class Evaluator:
                 dataset = load_dataset(dataset_name_or_path)["test"]
                 category_map = defaultdict(list)
                 for row in dataset:
-                    cat = f'{dataset_name_or_path}-{row["category"]}'
+                    raw_cat = row["category"]
                     content = row["content"]
-                    category_map[cat].append(content)
-                return [{"name": category, "texts": texts} for category, texts in category_map.items()]
+                    category_map[raw_cat].append(content)
+                return [
+                    {"name": f"{dataset_name_or_path}-{raw_cat}", "category": raw_cat, "texts": texts}
+                    for raw_cat, texts in category_map.items()
+                ]
             except DatasetNotFoundError:
                 print(f"Error: '{dataset_name_or_path}' is neither a local path nor a valid Hugging Face dataset name.")
                 return []
@@ -749,10 +1077,17 @@ class Evaluator:
         else:
             raise NotImplementedError
 
-        # load TokenizerBytesConverter if check_byte_wise_data is True
-        if config.track_byte_wise_data and config.model_type in ["hf", "mamba", "mistral", "modelscope"]:
-            tokenizer_bytes_converter = TokenizerBytesConverter(config.tokenizer_name, config.cache, tokenizer=tokenizer, **config.tokenizer_args)
-            token2bytes_convert_func = tokenizer_bytes_converter.encode_to_bytes
+        # load TokenizerBytesConverter if byte-level tracking is enabled
+        if (config.track_byte_wise_data or config.track_compact_byte_bpb) and config.model_type in ["hf", "mamba", "mistral", "modelscope"]:
+            try:
+                tokenizer_bytes_converter = TokenizerBytesConverter(config.tokenizer_name, config.cache, tokenizer=tokenizer, **config.tokenizer_args)
+                token2bytes_convert_func = tokenizer_bytes_converter.encode_to_bytes
+            except Exception as e:
+                if config.track_byte_wise_data:
+                    raise
+                print(f"Warning: TokenizerBytesConverter unavailable ({e}); will use offsets_mapping/proportional fallback for compact byte bpb.")
+                tokenizer_bytes_converter = None
+                token2bytes_convert_func = None
         else:
             tokenizer_bytes_converter = None
             token2bytes_convert_func = None
@@ -764,6 +1099,7 @@ class Evaluator:
             for data in dataset:
 
                 data_name = data["name"]
+                data_category = data.get("category")
                 texts = data["texts"]
 
                 print("-" * 80)
@@ -784,6 +1120,8 @@ class Evaluator:
                             token2bytes_convert_func=token2bytes_convert_func,
                             track_single_sample_byte_wise_data=config.track_single_sample_byte_wise_data,
                             track_single_sample_compression_rate=config.track_single_sample_compression_rate,
+                            track_compact_byte_bpb=config.track_compact_byte_bpb,
+                            compact_byte_bpb_dtype=config.compact_byte_bpb_dtype,
                         )
                 elif config.model_type in ["rwkv", "rwkv7", "rwkv7a"]:
                     results = self.eval_rwkv(
@@ -795,6 +1133,8 @@ class Evaluator:
                         track_byte_wise_data=config.track_byte_wise_data,
                         track_single_sample_byte_wise_data=config.track_single_sample_byte_wise_data,
                         track_single_sample_compression_rate=config.track_single_sample_compression_rate,
+                        track_compact_byte_bpb=config.track_compact_byte_bpb,
+                        compact_byte_bpb_dtype=config.compact_byte_bpb_dtype,
                     )
                 else:
                     raise NotImplementedError
@@ -802,6 +1142,8 @@ class Evaluator:
                 results["model_name_or_path"] = config.model_name_or_path
                 results["tokenizer_name"] = config.tokenizer_name
                 results["data_path"] = data_name
+                if data_category is not None:
+                    results["category"] = data_category
                 results["chunk_size"] = config.chunk_size
                 results["bos_mode"] = config.bos_mode
                 results["model_args"] = config.model_args
@@ -816,6 +1158,44 @@ class Evaluator:
                 results["track_byte_wise_data"] = config.track_byte_wise_data
                 results["track_single_sample_byte_wise_data"] = config.track_single_sample_byte_wise_data
                 results["track_single_sample_compression_rate"] = config.track_single_sample_compression_rate
+                results["track_compact_byte_bpb"] = config.track_compact_byte_bpb
+
+                # Optional on-the-fly Style Control v1 weighted scoring
+                compact_arr = results.pop("_compact_byte_bpb_array", None)
+                compact_off = results.pop("_compact_offsets_array", None)
+                if config.style_control_mask is not None and compact_arr is not None and compact_off is not None:
+                    n_fallback = results.get("byte_alignment_modes", {}).get("proportional_fallback", 0)
+                    if n_fallback > 0:
+                        raise ValueError(
+                            f"Cannot apply style_control_mask on '{data_name}': {n_fallback} sample(s) fell back to "
+                            "'proportional_fallback' byte alignment, which does not preserve exact byte positions."
+                        )
+                    sc_mask = self._resolve_style_control_mask(
+                        config.style_control_mask,
+                        data_name,
+                        len(compact_arr),
+                        category=data_category,
+                        expected_sha256=results.get("bytes_sha256"),
+                    )
+                    if sc_mask is not None:
+                        results.update(self._score_with_style_control_mask(compact_arr, compact_off, sc_mask))
+
+                # Keep large array fields at the bottom of the JSON so top-level summary remains human-readable
+                tail_keys = [
+                    "single_sample_compression_rates",
+                    "style_control_single_sample_compression_rates",
+                    "byte_offsets",
+                    "byte_bpb_f16_zlib_b64",
+                    "byte_wise_loss",
+                    "byte_wise_counts",
+                    "byte_wise_compression_rate",
+                    "single_sample_texts",
+                    "single_sample_byte_wise_losses",
+                    "single_sample_top5_predictions",
+                ]
+                for tk in tail_keys:
+                    if tk in results:
+                        results[tk] = results.pop(tk)
 
                 self.make_log(results, config.log_path)
 
@@ -828,6 +1208,9 @@ class Evaluator:
                     "single_sample_byte_wise_losses",
                     "single_sample_top5_predictions",
                     "single_sample_compression_rates",
+                    "style_control_single_sample_compression_rates",
+                    "byte_offsets",
+                    "byte_bpb_f16_zlib_b64",
                 }
                 filtered_results = {k: v for k, v in results.items() if k not in skip_keys}
                 print(json.dumps(filtered_results, indent=4, ensure_ascii=False, default=self.default_serializer))
