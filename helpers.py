@@ -93,9 +93,11 @@ class TokenizerBytesConverter:
     """
     Universal Token-to-Bytes Converter for HuggingFace tokenizers.
 
-    Supports two encoding schemes:
+    Supports four encoding schemes:
     1. ByteLevel BPE (Llama 3.x, Qwen, GPT-2 style)
-    2. SentencePiece with ByteFallback (Mistral, early LLaMA)
+    2. SentencePiece with ByteFallback (Mistral v0.1, early LLaMA, fast backend)
+    3. Mistral Tekken (`mistral_common` / `MistralCommonBackend`, e.g. Mistral-Nemo, Ministral-3, Mistral-Small-3.1)
+    4. Slow SentencePiece (`sp_model`, e.g. Index-1.9B)
 
     Usage:
         converter = TokenizerBytesConverter("meta-llama/Llama-3.2-1B")
@@ -106,6 +108,18 @@ class TokenizerBytesConverter:
     # Class-level mapping table cache
     _BYTE_TO_UNICODE = bytes_to_unicode()
     _UNICODE_TO_BYTE = {v: k for k, v in _BYTE_TO_UNICODE.items()}
+
+    @staticmethod
+    def _extract_mistral_tekken(tok):
+        """Extract underlying mistral_common Tekkenizer if tok is a MistralCommonBackend."""
+        inner = getattr(tok, "tokenizer", None) or getattr(tok, "_tokenizer", None)
+        if inner is None:
+            return None
+        instruct = getattr(inner, "instruct_tokenizer", None)
+        tk = getattr(instruct, "tokenizer", None) if instruct is not None else inner
+        if tk is not None and hasattr(tk, "id_to_byte_piece"):
+            return tk
+        return None
 
     def __init__(
         self,
@@ -123,35 +137,74 @@ class TokenizerBytesConverter:
             trust_remote_code: Whether to trust remote code for custom tokenizers
             tokenizer: Optional pre-loaded tokenizer instance for encoding.
                        If provided, this tokenizer will be used for encode() calls,
-                       while AutoTokenizer is still used to extract vocab/decoder config.
+                       while AutoTokenizer is still used to extract vocab/decoder config
+                       when needed.
         """
-        from transformers import AutoTokenizer
+        self._tekken = None
+        self._sp_model = None
+        self._sp_adds_dummy_prefix = True
+        self._tokenizer_json = None
+        self._vocab: Dict[str, int] = {}
+        self._id_to_token: Dict[int, str] = {}
+        self._special_token_ids = set()
 
-        # Always load AutoTokenizer for vocab extraction
-        auto_tokenizer = AutoTokenizer.from_pretrained(
-            model_name_or_path,
-            cache_dir=cache_dir,
-            trust_remote_code=trust_remote_code,
-        )
+        # Check if provided tokenizer directly exposes a supported backend
+        source_tok = tokenizer
+        if source_tok is None or (
+            not (hasattr(source_tok, "backend_tokenizer") and hasattr(source_tok.backend_tokenizer, "to_str"))
+            and self._extract_mistral_tekken(source_tok) is None
+            and not hasattr(source_tok, "sp_model")
+        ):
+            from transformers import AutoTokenizer
+
+            auto_tokenizer = AutoTokenizer.from_pretrained(
+                model_name_or_path,
+                cache_dir=cache_dir,
+                trust_remote_code=trust_remote_code,
+            )
+            source_tok = auto_tokenizer
+        else:
+            auto_tokenizer = source_tok
 
         # Use provided tokenizer for encoding, or fall back to auto_tokenizer
         self._tokenizer = tokenizer if tokenizer is not None else auto_tokenizer
 
-        # Extract tokenizer.json from the AutoTokenizer's backend
+        # Path 1: Standard HuggingFace fast tokenizer (tokenizers backend_tokenizer)
         if hasattr(auto_tokenizer, "backend_tokenizer") and hasattr(auto_tokenizer.backend_tokenizer, "to_str"):
             tokenizer_json = json.loads(auto_tokenizer.backend_tokenizer.to_str())
-        else:
-            raise ValueError("Tokenizer object is not supported. " "The tokenizer must have a backend_tokenizer with to_str() method.")
+            self._tokenizer_json = tokenizer_json
+            self._vocab = tokenizer_json["model"]["vocab"]
+            self._id_to_token = {v: k for k, v in self._vocab.items()}
+            self._decoder_type = self._detect_decoder_type()
+            self._load_added_tokens()
+            return
 
-        self._tokenizer_json = tokenizer_json
-        self._vocab = tokenizer_json["model"]["vocab"]
-        self._id_to_token: Dict[int, str] = {v: k for k, v in self._vocab.items()}
+        # Path 2: MistralCommonBackend wrapping mistral_common Tekkenizer
+        tekken = self._extract_mistral_tekken(self._tokenizer) or self._extract_mistral_tekken(auto_tokenizer)
+        if tekken is not None:
+            self._tekken = tekken
+            self._decoder_type = "mistral_tekken"
+            special_ids = getattr(tekken, "special_ids", None) or getattr(tekken, "_special_token_ids", None)
+            if special_ids is not None:
+                self._special_token_ids = set(special_ids)
+            return
 
-        # Detect encoding type
-        self._decoder_type = self._detect_decoder_type()
+        # Path 3: Slow SentencePiece tokenizer exposing sp_model (e.g. IndexTokenizer)
+        sp_model = getattr(self._tokenizer, "sp_model", None) or getattr(auto_tokenizer, "sp_model", None)
+        if sp_model is not None and hasattr(sp_model, "id_to_piece"):
+            self._sp_model = sp_model
+            self._decoder_type = "sentencepiece_slow"
+            try:
+                probe = sp_model.encode_as_pieces("a")
+                self._sp_adds_dummy_prefix = bool(probe and probe[0].startswith("▁"))
+            except Exception:
+                self._sp_adds_dummy_prefix = True
+            return
 
-        # Load added_tokens
-        self._load_added_tokens()
+        raise ValueError(
+            "Tokenizer object is not supported. Expected a HuggingFace fast tokenizer (backend_tokenizer), "
+            "Mistral Tekkenizer (mistral_common), or SentencePiece tokenizer (sp_model)."
+        )
 
     def _detect_decoder_type(self) -> str:
         """Detect the decoder type from tokenizer.json."""
@@ -196,6 +249,10 @@ class TokenizerBytesConverter:
     @property
     def vocab_size(self) -> int:
         """Return the vocabulary size."""
+        if self._tekken is not None:
+            return int(getattr(self._tekken, "n_words", getattr(self._tekken, "_vocab_size", len(self._tokenizer))))
+        if self._sp_model is not None:
+            return int(self._sp_model.get_piece_size())
         return len(self._id_to_token)
 
     @property
@@ -205,6 +262,18 @@ class TokenizerBytesConverter:
 
     def get_token_string(self, token_id: int) -> Optional[str]:
         """Get the raw string for a token_id."""
+        if self._tekken is not None:
+            try:
+                return self._tekken.id_to_piece(int(token_id))
+            except Exception:
+                return None
+        if self._sp_model is not None:
+            if 0 <= int(token_id) < self._sp_model.get_piece_size():
+                return self._sp_model.id_to_piece(int(token_id))
+            try:
+                return self._tokenizer.convert_ids_to_tokens(int(token_id))
+            except Exception:
+                return None
         return self._id_to_token.get(token_id)
 
     def token_to_bytes(self, token_id: int) -> Optional[List[int]]:
@@ -217,6 +286,24 @@ class TokenizerBytesConverter:
         Returns:
             List of byte values (0-255) as integers, or None if token_id doesn't exist
         """
+        if self._decoder_type == "mistral_tekken":
+            try:
+                return list(self._tekken.id_to_byte_piece(int(token_id)))
+            except Exception:
+                # Special tokens may raise or need KEEP policy depending on mistral_common version
+                try:
+                    from mistral_common.tokens.tokenizers.base import SpecialTokenPolicy
+
+                    return list(self._tekken.id_to_byte_piece(int(token_id), special_token_policy=SpecialTokenPolicy.KEEP))
+                except Exception:
+                    return None
+
+        if self._decoder_type == "sentencepiece_slow":
+            piece = self.get_token_string(token_id)
+            if piece is None:
+                return None
+            return self._decode_sentencepiece(piece)
+
         token_str = self._id_to_token.get(token_id)
         if token_str is None:
             return None
@@ -285,11 +372,15 @@ class TokenizerBytesConverter:
         token_ids = self._tokenizer.encode(text, add_special_tokens=add_special_tokens)
 
         result = []
+        strip_sp_prefix = strip_leading_space and (
+            self._decoder_type == "sentencepiece"
+            or (self._decoder_type == "sentencepiece_slow" and self._sp_adds_dummy_prefix)
+        )
         for idx, token_id in enumerate(token_ids):
             token_bytes = self.token_to_bytes(token_id)
             if token_bytes is not None:
                 # Handle SentencePiece leading space
-                if idx == 0 and self._decoder_type == "sentencepiece" and strip_leading_space and token_bytes and token_bytes[0] == 0x20:
+                if idx == 0 and strip_sp_prefix and token_bytes and token_bytes[0] == 0x20:
                     token_bytes = token_bytes[1:]
 
                 result.append(token_bytes)
@@ -326,4 +417,6 @@ class TokenizerBytesConverter:
         Returns:
             Dictionary mapping token_id to list of byte values
         """
+        if self._tekken is not None or self._sp_model is not None:
+            return {token_id: self.token_to_bytes(token_id) for token_id in range(self.vocab_size)}
         return {token_id: self.token_to_bytes(token_id) for token_id in self._id_to_token}
