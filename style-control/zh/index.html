@@ -630,7 +630,7 @@
 </div></details>
 <hr />
 <p>为了研究这套方法计算出的权重到底是什么样子的，我们把计算出的权重可视化看看：</p>
-<figure class="ix-card ix-mask-card" id="ix-fig5a"><div class="ix-head"><div class="ix-title">Style Control 压低了哪些字节的权重？</div><span class="ix-hint">划过字符查看精确权重 w(t)</span></div><div class="mask-toolbar"><div class="mask-presets" role="group" aria-label="权重过滤预设"><button type="button" class="ix-chip active" data-thresh="0">原样显示</button><button type="button" class="ix-chip" data-thresh="0.30">淡化 w &lt; 0.3</button><button type="button" class="ix-chip" data-thresh="0.60">淡化 w &lt; 0.6</button></div><label class="mask-slider-wrap"><span>阈值 <strong id="mask-thresh-val">0.00</strong></span><input type="range" id="mask-thresh" min="0" max="0.85" step="0.05" value="0" /></label><span class="mask-kept" id="mask-kept-stat">100% 字符</span></div><div id="mask-samples-root"></div><div class="mask-colorbar"><div class="mask-bar-grad"></div><div class="mask-bar-ticks"><span>0.0<br><small>降权屏蔽</small></span><span>0.10</span><span>0.25</span><span>0.50</span><span>1.0<br><small>保留原权重</small></span></div><div class="mask-bar-label">字节权重 w(t)</div></div></figure>
+<figure class="ix-card ix-mask-card" id="ix-fig5a"><div class="ix-head"><div class="ix-title">Style Control 压低了哪些字节的权重？</div><span class="ix-hint">划过字符查看精确权重 w(t)</span></div><div id="mask-samples-root"></div><div class="mask-colorbar"><div class="mask-bar-grad"></div><div class="mask-bar-ticks"><span>0.0<br><small>降权屏蔽</small></span><span>0.10</span><span>0.25</span><span>0.50</span><span>1.0<br><small>保留原权重</small></span></div><div class="mask-bar-label">字节权重 w(t)</div></div></figure>
 <p>偏红色的文本是被识别出的“Uncheatable Eval 风格字节”。</p>
 <ul>
 <li>样本 1 来自 <code>arxiv_cs</code>，开头的一级标题 <code># </code>、空行和 <code>Abstract</code> 被精确识别到。</li>
@@ -1008,30 +1008,6 @@
     });
     root.addEventListener("mousemove", e => { if (e.target.closest(".mc")) moveTip(e); });
     root.addEventListener("mouseout", e => { if (e.target.closest(".mc")) hideTip(); });
-
-    // Threshold slider + presets
-    const slider = document.getElementById("mask-thresh");
-    const threshVal = document.getElementById("mask-thresh-val");
-    const keptStat = document.getElementById("mask-kept-stat");
-    const presetBtns = document.querySelectorAll("#ix-fig5a .ix-chip");
-
-    function applyThresh(t) {
-      slider.value = String(t);
-      threshVal.textContent = t.toFixed(2);
-      let kept = 0;
-      allCharSpans.forEach(sp => {
-        const w = parseFloat(sp.dataset.w);
-        const muted = t > 0 && w < t;
-        sp.classList.toggle("muted", muted);
-        if (!muted) kept++;
-      });
-      const pct = (100 * kept / allCharSpans.length).toFixed(1);
-      keptStat.textContent = t <= 0 ? "100% 字符" : `保留 ${pct}%`;
-      presetBtns.forEach(b => b.classList.toggle("active", Math.abs(parseFloat(b.dataset.thresh) - t) < 1e-6));
-    }
-    slider.addEventListener("input", () => applyThresh(parseFloat(slider.value)));
-    presetBtns.forEach(b => b.addEventListener("click", () => applyThresh(parseFloat(b.dataset.thresh))));
-    applyThresh(0);
   })();
 
   /* ---------- Fig 6: Style Control Debiasing Effect ---------- */
