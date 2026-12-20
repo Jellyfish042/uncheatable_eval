@@ -3,66 +3,86 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Uncheatable Eval — Blog</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230F766E'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='system-ui,sans-serif' font-size='15' font-weight='700' fill='white'%3EUE%3C/text%3E%3C/svg%3E" />
-<meta name="description" content="Technical blog posts and interactive analyses from Uncheatable Eval." />
+<title>Uncheatable Eval</title>
+<meta name="description" content="Uncheatable Eval blog posts." />
 <meta property="og:type" content="website" />
-<meta property="og:title" content="Uncheatable Eval — Blog" />
-<meta property="og:description" content="Technical blog posts and interactive analyses from Uncheatable Eval." />
+<meta property="og:title" content="Uncheatable Eval" />
+<meta property="og:description" content="Introducing Style Control in Uncheatable Eval" />
 <meta property="og:image" content="https://jellyfish042.github.io/uncheatable_eval/style-control/og-preview.png" />
 <style>
   * { box-sizing: border-box; }
-  html { background: #F8FAFC; color: #1E293B; -webkit-font-smoothing: antialiased; }
+  html, body {
+    background: #FFFFFF;
+    color: #1E293B;
+    -webkit-font-smoothing: antialiased;
+  }
   body {
     font-family: "Inter", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    margin: 0; padding: 44px 20px 72px 20px; line-height: 1.68;
+    margin: 0;
+    padding: 36px 20px 72px 20px;
+    line-height: 1.7;
   }
   .wrap { max-width: 780px; margin: 0 auto; }
   header {
-    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
-    padding-bottom: 20px; border-bottom: 2px solid #0F766E; margin-bottom: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding-bottom: 16px;
+    border-bottom: 1px solid #E5E7EB;
+    margin-bottom: 28px;
   }
-  .brand { display: flex; align-items: center; gap: 11px; }
-  .logo {
-    width: 34px; height: 34px; border-radius: 8px; background: #0F766E; color: #FFFFFF;
-    font-weight: 750; font-size: 0.92rem; display: inline-flex; align-items: center; justify-content: center;
+  h1 {
+    margin: 0;
+    font-size: 1.35rem;
+    font-weight: 700;
+    color: #0F172A;
+    letter-spacing: -0.015em;
   }
-  h1 { margin: 0; font-size: 1.45rem; color: #0F172A; letter-spacing: -0.015em; }
-  .sub { margin: 2px 0 0 0; font-size: 0.86rem; color: #64748B; }
-  nav { display: flex; gap: 16px; font-size: 0.88rem; }
+  nav { display: flex; gap: 18px; font-size: 0.9rem; }
   nav a { color: #475569; text-decoration: none; font-weight: 500; }
   nav a:hover { color: #0F766E; }
-  .post-card {
-    background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; padding: 26px 28px;
-    box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04); transition: border-color 0.15s ease, box-shadow 0.15s ease;
+
+  a.post-card {
+    display: block;
+    text-decoration: none;
+    color: inherit;
+    background: #FFFFFF;
+    border: 1px solid #E5E7EB;
+    border-radius: 10px;
+    padding: 24px 26px;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
   }
-  .post-card:hover { border-color: #94A3B8; box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06); }
-  .post-meta { font-size: 0.8rem; color: #0F766E; font-weight: 600; margin-bottom: 6px; }
-  .post-title { margin: 0 0 10px 0; font-size: 1.32rem; line-height: 1.32; color: #0F172A; }
-  .post-title a { color: inherit; text-decoration: none; }
-  .post-title a:hover { color: #0F766E; }
-  .post-desc { margin: 0 0 18px 0; color: #475569; font-size: 0.95rem; }
-  .post-actions { display: flex; gap: 10px; flex-wrap: wrap; }
-  .btn {
-    display: inline-flex; align-items: center; gap: 6px; padding: 7px 16px; border-radius: 999px;
-    font-size: 0.86rem; font-weight: 600; text-decoration: none; transition: all 0.14s ease;
+  a.post-card:hover {
+    border-color: #0F766E;
+    background: #FAFCFC;
   }
-  .btn-primary { background: #0F766E; color: #FFFFFF; border: 1px solid #0F766E; }
-  .btn-primary:hover { background: #115E59; }
-  .btn-secondary { background: #FFFFFF; color: #0F172A; border: 1px solid #CBD5E1; }
-  .btn-secondary:hover { border-color: #0F766E; color: #0F766E; }
+  .post-meta {
+    font-size: 0.8rem;
+    color: #0F766E;
+    font-weight: 600;
+    margin-bottom: 6px;
+  }
+  .post-title {
+    margin: 0 0 10px 0;
+    font-size: 1.28rem;
+    line-height: 1.35;
+    color: #0F172A;
+    font-weight: 700;
+  }
+  a.post-card:hover .post-title { color: #0F766E; }
+  .post-desc {
+    margin: 0;
+    color: #475569;
+    font-size: 0.94rem;
+  }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <div class="brand">
-      <span class="logo">UE</span>
-      <div>
-        <h1>Uncheatable Eval</h1>
-        <p class="sub">Real-time LLM evaluation &amp; research notes</p>
-      </div>
-    </div>
+    <h1>Uncheatable Eval</h1>
     <nav>
       <a href="https://huggingface.co/spaces/Jellyfish042/UncheatableEval" target="_blank" rel="noopener">Leaderboard</a>
       <a href="https://github.com/Jellyfish042/uncheatable_eval" target="_blank" rel="noopener">GitHub</a>
@@ -70,17 +90,13 @@
     </nav>
   </header>
 
-  <article class="post-card">
-    <div class="post-meta">Uncheatable Eval 2026-10 &middot; Interactive Post</div>
-    <h2 class="post-title"><a href="./style-control/">Introducing Style Control in Uncheatable Eval</a></h2>
+  <a class="post-card" href="./style-control/">
+    <div class="post-meta">Uncheatable Eval 2026-10</div>
+    <h2 class="post-title">Introducing Style Control in Uncheatable Eval</h2>
     <p class="post-desc">
       Evaluating models on future text blocks memorization—but fixed data pipelines still leave exploitable formatting patterns. We show how fine-tuning on historical splits yields ~0.31 pp of unearned gains across 6 model families, and how byte-level Style Control neutralizes them while preserving leaderboard fidelity (Spearman &rho; = 0.9965).
     </p>
-    <div class="post-actions">
-      <a class="btn btn-primary" href="./style-control/">Read in English &rarr;</a>
-      <a class="btn btn-secondary" href="./style-control/zh/">阅读中文版 &rarr;</a>
-    </div>
-  </article>
+  </a>
 </div>
 </body>
 </html>
