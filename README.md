@@ -2,6 +2,9 @@
 
 [![arXiv](https://img.shields.io/badge/arXiv-2609.27510-b31b1b.svg?logo=arxiv&logoColor=white)](https://arxiv.org/abs/2609.27510) [![Leaderboard](https://img.shields.io/badge/%F0%9F%8F%86%20Leaderboard-Gradio-ff7c00)](https://huggingface.co/spaces/Jellyfish042/UncheatableEval) [![Data](https://img.shields.io/badge/%F0%9F%A4%97%20Data-HuggingFace-yellow)](https://huggingface.co/collections/Jellyfish042/uncheatableeval) [![Compression-Lens](https://img.shields.io/badge/%F0%9F%94%AC%20Compression--Lens-Visualization-blue)](https://huggingface.co/spaces/Jellyfish042/Compression-Lens)
 
+## News
+- **2026-12**: Introduced **Style Control** in Uncheatable Eval. Read the blog post: [Introducing Style Control in Uncheatable Eval](https://jellyfish042.github.io/uncheatable_eval/style-control/).
+
 ## Introduction
 Traditional LLM benchmarks are easily compromised by unintentional or intentional data leakage, making many benchmarks unreliable and unable to truly reflect the capabilities of LLMs.
 
@@ -56,9 +59,19 @@ Start the evaluation:
 python eval_single.py
 ```
 
-## Visualization
+## Viewing Results
 
-Run `show_results.ipynb` to visualize the evaluation results.
+Print evaluation scores (including automatic **Style Control** scoring) from your log directory (defaults to `logs/`):
+
+```bash
+python show_results.py
+# or specify a custom log directory
+# python show_results.py path/to/logs
+```
+
+`show_results.py` automatically detects the evaluation period from your logs and downloads the matching official mask from [`Jellyfish042/UncheatableEval-StyleControl-Masks`](https://huggingface.co/datasets/Jellyfish042/UncheatableEval-StyleControl-Masks).
+
+You can also run `show_results.ipynb` for interactive charts and tables in Jupyter.
 
 
 ## LLM Compressor
