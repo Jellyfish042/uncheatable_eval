@@ -18,10 +18,11 @@
     -moz-osx-font-smoothing: grayscale;
   }
   body {
-    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
-    font-size: 16px;
-    line-height: 1.82;
+    font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", Georgia, serif;
+    font-size: 16.5px;
+    line-height: 1.86;
     background: #FFFFFF;
+    color: #1F2937;
     margin: 0;
     padding: 28px 20px 68px 20px;
   }
@@ -32,29 +33,30 @@
     padding: 8px 0 0 0;
   }
   h1 {
-    font-size: 2rem;
-    font-weight: 750;
+    font-family: Georgia, "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
+    font-size: 2.08rem;
+    font-weight: 700;
     line-height: 1.28;
-    color: #0F172A;
-    margin: 0 0 28px 0;
-    padding-bottom: 16px;
-    border-bottom: 2.5px solid #0F766E;
-    letter-spacing: -0.015em;
+    color: #111827;
+    margin: 20px 0 28px 0;
+    padding-bottom: 18px;
+    border-bottom: 1px solid #E5E7EB;
+    letter-spacing: -0.02em;
   }
   h2 {
-    font-size: 1.42rem;
+    font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+    font-size: 1.44rem;
     font-weight: 700;
     line-height: 1.38;
-    color: #0F172A;
-    margin: 38px 0 16px 0;
-    padding-left: 12px;
-    border-left: 4px solid #0F766E;
+    color: #111827;
+    margin: 42px 0 15px 0;
   }
   h4 {
-    font-size: 1.03rem;
+    font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+    font-size: 1.04rem;
     font-weight: 700;
     line-height: 1.45;
-    color: #0F172A;
+    color: #111827;
     margin: 22px 0 8px 0;
   }
   p {
@@ -133,6 +135,7 @@
 
   /* Interactive chart containers — frameless on pure white */
   .ix-card {
+    font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
     margin: 26px 0 30px 0;
     padding: 0;
     background: #FFFFFF;
@@ -344,6 +347,7 @@
 
   /* Shared floating tooltip */
   .ix-tip {
+    font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
     position: fixed;
     z-index: 9000;
     pointer-events: none;
@@ -406,35 +410,36 @@
     box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
   }
   summary.details-header {
+    font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
     list-style: none;
     cursor: pointer;
     user-select: none;
-    background: #EEF2F6;
-    padding: 13px 18px;
+    background: #F8FAFC;
+    padding: 12px 18px;
     display: flex;
     align-items: center;
     gap: 10px;
     transition: background-color 0.15s ease;
   }
   summary.details-header::-webkit-details-marker { display: none; }
-  summary.details-header:hover { background: #E2E8F0; }
-  details.details-card[open] > summary.details-header { border-bottom: 1px solid #CBD5E1; }
+  summary.details-header:hover { background: #F1F5F9; }
+  details.details-card[open] > summary.details-header { border-bottom: 1px solid #E2E8F0; }
   .details-chevron {
     display: inline-block;
-    color: #0F766E;
-    font-size: 1rem;
+    color: #374151;
+    font-size: 0.95rem;
     line-height: 1;
     transition: transform 0.18s ease;
   }
   details.details-card[open] .details-chevron { transform: rotate(90deg); }
-  .details-title { font-weight: 700; font-size: 1rem; color: #0F172A; }
+  .details-title { font-weight: 600; font-size: 0.96rem; color: #111827; }
   .details-badge {
     margin-left: auto;
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     font-weight: 500;
-    color: #0F766E;
+    color: #4B5563;
     background: #FFFFFF;
-    border: 1px solid #CBD5E1;
+    border: 1px solid #D1D5DB;
     border-radius: 999px;
     padding: 2px 11px;
   }
@@ -487,6 +492,7 @@
 <meta name="twitter:image" content="https://jellyfish042.github.io/uncheatable_eval/style-control/og-preview.png" />
 <style>
   .site-nav {
+    font-family: "Inter", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     max-width: 780px;
     margin: 0 auto 24px auto;
     padding-bottom: 14px;
@@ -500,11 +506,11 @@
   }
   .site-brand {
     font-weight: 700;
-    color: #0F172A;
+    color: #111827;
     text-decoration: none;
     letter-spacing: -0.01em;
   }
-  .site-brand:hover { color: #0F766E; }
+  .site-brand:hover { color: #4B5563; }
   .site-links {
     display: flex;
     align-items: center;
@@ -512,17 +518,17 @@
     flex-wrap: wrap;
   }
   .site-links a {
-    color: #475569;
+    color: #4B5563;
     text-decoration: none;
     font-weight: 500;
     transition: color 0.14s ease;
   }
-  .site-links a:hover { color: #0F766E; }
+  .site-links a:hover { color: #111827; }
   .lang-pill {
     display: inline-flex;
     align-items: center;
     background: #FFFFFF;
-    border: 1px solid #CBD5E1;
+    border: 1px solid #D1D5DB;
     border-radius: 999px;
     padding: 2px;
     font-size: 0.78rem;
@@ -534,12 +540,12 @@
     line-height: 1.4;
   }
   .lang-pill .lang-active {
-    background: #0F766E;
+    background: #1F2937;
     color: #FFFFFF;
     font-weight: 600;
   }
-  .lang-pill a { color: #475569; }
-  .lang-pill a:hover { color: #0F766E; }
+  .lang-pill a { color: #4B5563; }
+  .lang-pill a:hover { color: #111827; }
   @media (max-width: 680px) {
     .site-nav { margin-bottom: 18px; }
   }
