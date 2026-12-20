@@ -51,31 +51,27 @@
     background: #FFFFFF;
     border: 1px solid #E5E7EB;
     border-radius: 10px;
-    padding: 24px 26px;
-    transition: border-color 0.15s ease, background-color 0.15s ease;
+    padding: 22px 24px 20px 24px;
+    transition: border-color 0.15s ease;
   }
   a.post-card:hover {
     border-color: #0F766E;
-    background: #FAFCFC;
-  }
-  .post-meta {
-    font-size: 0.8rem;
-    color: #0F766E;
-    font-weight: 600;
-    margin-bottom: 6px;
   }
   .post-title {
-    margin: 0 0 10px 0;
-    font-size: 1.28rem;
+    margin: 0 0 16px 0;
+    font-size: 1.24rem;
     line-height: 1.35;
     color: #0F172A;
     font-weight: 700;
   }
   a.post-card:hover .post-title { color: #0F766E; }
-  .post-desc {
-    margin: 0;
-    color: #475569;
-    font-size: 0.94rem;
+  .post-thumb {
+    display: block;
+    width: 100%;
+    max-width: 640px;
+    height: auto;
+    margin: 0 auto;
+    border-radius: 6px;
   }
 </style>
 </head>
@@ -91,11 +87,8 @@
   </header>
 
   <a class="post-card" href="./style-control/">
-    <div class="post-meta">Uncheatable Eval 2026-10</div>
     <h2 class="post-title">Introducing Style Control in Uncheatable Eval</h2>
-    <p class="post-desc">
-      Evaluating models on future text blocks memorization—but fixed data pipelines still leave exploitable formatting patterns. We show how fine-tuning on historical splits yields ~0.31 pp of unearned gains across 6 model families, and how byte-level Style Control neutralizes them while preserving leaderboard fidelity (Spearman &rho; = 0.9965).
-    </p>
+    <img class="post-thumb" src="./style-control/og-preview.png" alt="Introducing Style Control in Uncheatable Eval" />
   </a>
 </div>
 </body>
