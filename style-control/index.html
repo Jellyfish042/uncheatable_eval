@@ -253,13 +253,14 @@
     font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     position: fixed; z-index: 9000; pointer-events: none; opacity: 0; transform: translateY(4px);
     transition: opacity 0.1s ease, transform 0.1s ease;
-    background: rgba(15, 23, 42, 0.95); color: #F8FAFC; border-radius: 8px; padding: 9px 12px;
-    font-size: 0.79rem; line-height: 1.5; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.25); max-width: 320px;
+    background: rgba(15, 23, 42, 0.95); color: #F8FAFC; border-radius: 8px; padding: 9px 13px;
+    font-size: 0.79rem; line-height: 1.55; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.25);
+    width: max-content; max-width: min(440px, calc(100vw - 20px));
   }
   .ix-tip.show { opacity: 1; transform: translateY(0); }
-  .ix-tip-title { font-weight: 700; font-size: 0.83rem; color: #FFFFFF; margin-bottom: 4px; word-break: break-all; }
-  .ix-tip-row { display: flex; justify-content: space-between; gap: 14px; color: #CBD5E1; }
-  .ix-tip-row strong { color: #FFFFFF; font-weight: 600; }
+  .ix-tip-title { font-weight: 700; font-size: 0.83rem; color: #FFFFFF; margin-bottom: 4px; word-break: break-word; }
+  .ix-tip-row { display: flex; justify-content: space-between; align-items: baseline; gap: 18px; color: #CBD5E1; white-space: nowrap; }
+  .ix-tip-row strong { color: #FFFFFF; font-weight: 600; flex-shrink: 0; }
   .ix-tip-badge { display: inline-block; padding: 0 6px; border-radius: 4px; font-weight: 600; font-size: 0.75rem; }
   .ix-tip-coral { background: rgba(217, 95, 67, 0.25); color: #FCA5A5; }
   .ix-tip-teal  { background: rgba(43, 122, 120, 0.35); color: #99F6E4; }

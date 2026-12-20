@@ -357,11 +357,12 @@
     background: rgba(15, 23, 42, 0.95);
     color: #F8FAFC;
     border-radius: 8px;
-    padding: 9px 12px;
+    padding: 9px 13px;
     font-size: 0.79rem;
-    line-height: 1.5;
+    line-height: 1.55;
     box-shadow: 0 10px 28px rgba(15, 23, 42, 0.25);
-    max-width: 310px;
+    width: max-content;
+    max-width: min(440px, calc(100vw - 20px));
   }
   .ix-tip.show { opacity: 1; transform: translateY(0); }
   .ix-tip-title {
@@ -369,15 +370,17 @@
     font-size: 0.83rem;
     color: #FFFFFF;
     margin-bottom: 4px;
-    word-break: break-all;
+    word-break: break-word;
   }
   .ix-tip-row {
     display: flex;
     justify-content: space-between;
-    gap: 14px;
+    align-items: baseline;
+    gap: 18px;
     color: #CBD5E1;
+    white-space: nowrap;
   }
-  .ix-tip-row strong { color: #FFFFFF; font-weight: 600; }
+  .ix-tip-row strong { color: #FFFFFF; font-weight: 600; flex-shrink: 0; }
   .ix-tip-badge {
     display: inline-block;
     padding: 0 6px;
